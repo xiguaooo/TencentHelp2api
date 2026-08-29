@@ -53,6 +53,7 @@ curl http://localhost:60809/v1/chat/completions \
 | `defaultUserId` | `""` | 回退 userid，动态获取失败时使用 |
 | `maxConcurrent` | `20` | 最大并发请求数 |
 | `requestTimeoutMs` | `60000` | 请求超时（毫秒） |
+| `userIdTimeoutMs` | `30000` | 动态获取 userid 的请求超时（毫秒） |
 | `retryCount` | `1` | 失败重试次数 |
 | `retryDelayMs` | `1000` | 重试间隔（毫秒） |
 | `corsOrigins` | `[]` | 允许的 CORS 来源，空数组=允许所有 |

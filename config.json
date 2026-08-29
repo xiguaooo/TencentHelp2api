@@ -2,7 +2,9 @@
   "port": 60809,
   "apiKey": "",
   "defaultUserId": "oIJ9428d51b28d039a107af55343e3f969f",
-  "corsOrigins": ["*"],
+  "corsOrigins": [
+    "*"
+  ],
   "maxBodySize": 10485760,
   "maxConcurrent": 20,
   "requestTimeoutMs": 60000,
@@ -19,5 +21,6 @@
   "logging": {
     "level": "info",
     "maskSensitive": true
-  }
+  },
+  "userIdTimeoutMs": 30000
 }

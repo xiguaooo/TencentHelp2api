@@ -47,6 +47,7 @@ let config = {
   maxBodySize: 10485760,
   maxConcurrent: 20,
   requestTimeoutMs: 60000,
+  userIdTimeoutMs: 30000,
   retryCount: 1,
   retryDelayMs: 1000,
   keepAlive: true,
@@ -157,6 +158,7 @@ const userIdCache = new Map(); // sessionKey → { userid, expires }
 const USERID_CACHE_TTL = 30 * 60 * 1000; // 30 分钟过期
 
 function fetchUserIdFromBackend(query, sessionKey) {
+  const userIdTimeoutMs = config.userIdTimeoutMs || 30000;
   // 先查缓存
   const cached = userIdCache.get(sessionKey);
   if (cached && Date.now() < cached.expires) {
@@ -257,7 +259,7 @@ function fetchUserIdFromBackend(query, sessionKey) {
       });
 
       connectReq.on('error', (e) => reject(e));
-      connectReq.setTimeout(10000, () => {
+      connectReq.setTimeout(userIdTimeoutMs, () => {
         connectReq.destroy();
         reject(new Error('CONNECT 超时'));
       });
@@ -281,7 +283,7 @@ function fetchUserIdFromBackend(query, sessionKey) {
         upRes.on('end', () => handleResponse(upRes.statusCode, body));
       });
       upstream.on('error', (e) => reject(e));
-      upstream.setTimeout(10000, () => {
+      upstream.setTimeout(userIdTimeoutMs, () => {
         upstream.destroy();
         reject(new Error('请求超时'));
       });
@@ -325,7 +327,7 @@ async function resolveUserId(req, body) {
   const query = body.messages?.[body.messages.length - 1]?.content || 'hello';
   const userid = await fetchUserIdFromBackend(typeof query === 'string' ? query.slice(0, 50) : 'hello', key);
 
-  sessionStore.set(key, { yuanbaoUserId: userid, createdAt: now, lastUsed: now });
+  sessionStore.set(key, { yuanbaoUserId: userid, sessionId: clientSessionId, createdAt: now, lastUsed: now });
   return { userid, sessionId: clientSessionId, isNew: true };
 }
 
@@ -840,6 +842,7 @@ function callYuanbao(query, userid, senceName, callbacks) {
 
         // 变量已在函数作用域声明，这里直接使用
         let directErrorChecked = false;
+        let buffer = '';
 
         upRes.on('data', (chunk) => {
           buffer += chunk.toString('utf-8');
@@ -1446,6 +1449,10 @@ function handlePostConfig(req, res) {
   readBody(req).then(raw => {
     try {
       const newConfig = JSON.parse(raw.toString('utf-8'));
+      if (!newConfig || typeof newConfig !== 'object' || Array.isArray(newConfig)) {
+        throw new Error('配置必须是 JSON 对象');
+      }
+      if (newConfig.apiKey === '***') newConfig.apiKey = config.apiKey;
       config = { ...config, ...newConfig };
       fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
       log('info', '配置已保存');
@@ -1650,6 +1657,14 @@ function serveStatic(req, res, url) {
   let filePath = url === '/' ? '/index.html' : url;
   filePath = filePath.split('?')[0];
 
+  try {
+    filePath = decodeURIComponent(filePath);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('400 Bad Request');
+    return;
+  }
+
   // 路径遍历防护：只允许访问 __dirname 下的文件
   const resolved = path.resolve(__dirname, '.' + filePath);
   if (!resolved.startsWith(__dirname + path.sep) && resolved !== __dirname) {
@@ -1707,8 +1722,22 @@ const server = http.createServer({ insecureHTTPParser: true }, async (req, res) 
   if (handleCORS(req, res)) return;
 
   const url = req.url || '/';
+  let pathname;
+  try {
+    pathname = new URL(url, `http://${req.headers.host || 'localhost'}`).pathname;
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: { message: 'Invalid request URL', type: 'invalid_request_error' } }));
+    return;
+  }
 
-  if (url === '/health') { handleHealth(req, res); return; }
+  if (pathname === '/health') { handleHealth(req, res); return; }
+
+  // The admin shell stays reachable so it can present an API-key login form.
+  if ((pathname === '/admin' || pathname === '/admin/') && req.method === 'GET') {
+    serveStatic(req, res, '/admin.html');
+    return;
+  }
 
   if (!checkAuth(req)) {
     res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -1716,47 +1745,56 @@ const server = http.createServer({ insecureHTTPParser: true }, async (req, res) 
     return;
   }
 
-  if (url === '/api/config' && req.method === 'GET') { handleGetConfig(req, res); return; }
-  if (url === '/api/config' && req.method === 'POST') { handlePostConfig(req, res); return; }
-  if (url === '/api/stats' && req.method === 'GET') { handleGetStats(req, res); return; }
+  if (pathname === '/api/config' && req.method === 'GET') { handleGetConfig(req, res); return; }
+  if (pathname === '/api/config' && req.method === 'POST') { handlePostConfig(req, res); return; }
+  if (pathname === '/api/stats' && req.method === 'GET') { handleGetStats(req, res); return; }
 
   // 会话管理 API
-  if (url === '/api/sessions' && req.method === 'GET') {
+  if (pathname === '/api/sessions' && req.method === 'GET') {
     const sessions = [];
     for (const [key, val] of sessionStore) {
-      sessions.push({ key, userId: val.yuanbaoUserId.slice(0, 12) + '...', ageMin: Math.round((Date.now() - val.createdAt) / 60000) });
+      const userId = String(val.yuanbaoUserId || '');
+      sessions.push({
+        key,
+        sessionId: val.sessionId || 'default',
+        userId: userId.length > 12 ? userId.slice(0, 12) + '...' : userId,
+        ageMin: Math.round((Date.now() - val.createdAt) / 60000),
+      });
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ active: sessions.length, sessions }));
     return;
   }
-  if (url === '/api/sessions/reset' && req.method === 'POST') {
-    const body = await readBody(req);
-    const data = JSON.parse(body.toString('utf-8') || '{}');
-    const ip = getClientIP(req);
-    const sid = data.session_id || 'default';
-    const key = `${ip}:${sid}`;
-    sessionStore.delete(key);
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ success: true, message: `session ${sid} reset` }));
+  if (pathname === '/api/sessions/reset' && req.method === 'POST') {
+    try {
+      const body = await readBody(req);
+      const data = JSON.parse(body.toString('utf-8') || '{}');
+      const key = data.key || `${getClientIP(req)}:${data.session_id || 'default'}`;
+      const deleted = sessionStore.delete(key);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ success: true, deleted, message: deleted ? 'session reset' : 'session not found' }));
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
     return;
   }
-  if (url === '/api/sessions' && req.method === 'DELETE') {
+  if (pathname === '/api/sessions' && req.method === 'DELETE') {
     sessionStore.clear();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, message: 'all sessions cleared' }));
     return;
   }
 
-  if (url === '/v1/chat/completions' && req.method === 'POST') {
+  if (pathname === '/v1/chat/completions' && req.method === 'POST') {
     await handleChatCompletions(req, res);
     return;
   }
-  if (url === '/v1/responses' && req.method === 'POST') {
+  if (pathname === '/v1/responses' && req.method === 'POST') {
     await handleResponses(req, res);
     return;
   }
-  if (url === '/v1/models' && req.method === 'GET') {
+  if (pathname === '/v1/models' && req.method === 'GET') {
     handleModels(req, res);
     return;
   }
@@ -1767,10 +1805,20 @@ const server = http.createServer({ insecureHTTPParser: true }, async (req, res) 
     return;
   }
 
-  serveStatic(req, res, url);
+  serveStatic(req, res, pathname);
 });
 
 const PORT = process.env.PORT || config.port;
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    log('error', `端口 ${PORT} 已被占用，请先停止已有实例或更换 PORT`);
+  } else {
+    log('error', `服务启动失败: ${err.message}`);
+  }
+  process.exitCode = 1;
+  process.exit();
+});
 
 server.listen(PORT, () => {
   const bold = (s) => s;
