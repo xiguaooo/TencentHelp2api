@@ -1,124 +1,119 @@
-# 腾讯元宝 OpenAI 代理 + New API + cc-switch 完整接入指南
+# TencentHelp2api
 
-## 架构总览
+腾讯元宝 (kf.qq.com) 转 OpenAI 兼容 API 代理。
 
-```
-codex / claude-code / opencode
-    ↓  (各自协议)
-cc-switch (写配置文件/环境变量)
-    ↓
-New API (端口 3000, 管理后台)
-    ↓  (OpenAI /v1/chat/completions)
-yuanbao2api (端口 60809, proxy.js)
-    ↓  (SSE /kfbackend/api/getYuanBaoAnswer)
-腾讯元宝 (kf.qq.com)
-```
+将腾讯元宝的 SSE 流式接口封装为标准 OpenAI `/v1/chat/completions` 接口，支持所有兼容 OpenAI 协议的客户端（ChatGPT-Next-Web、LobeChat、OpenCode、codex、claude-code 等）。
 
-## 一、启动 yuanbao2api
+## 功能特性
 
-```bash
-cd yuanbao2api
-node ./proxy.js
-```
+- ✅ **OpenAI 兼容接口** — `POST /v1/chat/completions`，支持流式 (SSE) 和非流式
+- ✅ **动态 UserId** — 自动从元宝接口获取有效 userid，无需手动配置
+- ✅ **Function Call 适配** — 自动检测并适配工具调用标记
+- ✅ **HTTP 代理支持** — 支持通过 HTTP CONNECT 隧道访问，正确处理 chunked 编码
+- ✅ **并发控制 & 超时 & 重试** — 内置请求限流、超时自动断开、失败重试
+- ✅ **前端聊天界面** — 内置 Web 聊天页，支持多会话、历史持久化
+- ✅ **管理后台** — 实时统计、配置热更新、功能开关
+- ✅ **CORS 跨域** — 可配置允许的来源
 
-默认端口 60809，启动后访问 `http://localhost:60809/` 测试聊天，`http://localhost:60809/admin` 管理后台。
+## 快速开始
 
-## 二、New API 配置
-
-### 2.1 添加分组（可选）
-
-1. 登录 New API 管理后台 `http://localhost:3000`
-2. **左侧菜单 → 系统设置 → 比例设置**
-3. 找到 **分组比例** 区域，点击 **添加分组**
-4. 填分组名称（如 `yuanbao`）、比例 `1`、勾选用户可选、填描述
-5. 保存
-
-### 2.2 添加渠道
-
-1. **左侧菜单 → 渠道 → 新建渠道**
-2. 填写：
-
-| 字段 | 值 |
-|------|----|
-| 类型 | OpenAI |
-| 名称 | 腾讯元宝 |
-| Base URL | `http://localhost:60809/v1` |
-| 密钥 | 任意填（yuanbao2api 默认不鉴权） |
-| 模型 | `yuanbao,hunyuan,tencent-yuanbao` |
-| 分组 | `default`（或你新建的分组名） |
-
-3. 保存
-
-### 2.3 生成 Token
-
-1. **左侧菜单 → 令牌 → 新建令牌**
-2. 填名称、选择分组（与渠道分组匹配）
-3. 生成后复制 Token（格式 `sk-xxx`）
-
-### 2.4 验证
-
-在渠道列表点 **测试** 按钮，选择模型测试，返回正常即配置成功。
-
-## 三、cc-switch 配置
-
-打开 cc-switch，分别配置各工具：
-
-### 3.1 接入 codex
-
-切换到 **Codex** 标签 → 添加自定义 provider：
-
-| 字段 | 值 |
-|------|----|
-| Name | 腾讯元宝 |
-| API Key | `sk-xxx`（New API 生成的 Token） |
-| Base URL | `http://localhost:3000/v1` |
-| Model | `yuanbao` |
-
-保存后激活，codex 重启即可使用。
-
-### 3.2 接入 claude-code
-
-切换到 **Claude** 标签 → 添加自定义 provider：
-
-| 字段 | 值 |
-|------|----|
-| Name | 腾讯元宝 |
-| API Key | `sk-xxx` |
-| Base URL | `http://localhost:3000/v1` |
-
-cc-switch 会设置 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN` 环境变量。New API 会自动将 Anthropic 协议转为 OpenAI 协议，链路畅通。
-
-### 3.3 接入 opencode
-
-切换到 **OpenCode** 标签 → 添加自定义 provider：
-
-| 字段 | 值 |
-|------|----|
-| Name | 腾讯元宝 |
-| API Key | `sk-xxx` |
-| Base URL | `http://localhost:3000/v1` |
-| Model | `yuanbao` |
-
-保存后激活，opencode 重启即可使用。
-
-## 四、验证完整链路
+### 1. 安装运行
 
 ```bash
-# 1. 测试 yuanbao2api
-curl http://localhost:60809/health
+# 无需依赖，直接运行
+node proxy.js
+```
 
-# 2. 测试 New API 渠道
-curl http://localhost:3000/v1/chat/completions \
-  -H "Authorization: Bearer sk-xxx" \
+### 2. 访问
+
+- 聊天页面：http://localhost:60809
+- 管理后台：http://localhost:60809/admin
+- 健康检查：http://localhost:60809/health
+
+### 3. API 调用
+
+```bash
+curl http://localhost:60809/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model":"yuanbao","messages":[{"role":"user","content":"你好"}],"stream":false}'
-
-# 3. 在 codex/claude-code/opencode 中直接使用
+  -d '{
+    "model": "yuanbao",
+    "messages": [{"role": "user", "content": "你好"}],
+    "stream": true
+  }'
 ```
 
-## 五、注意事项
+## 配置
 
-- yuanbao2api 和 New API 需同时运行
-- Token 的分组必须与渠道的分组匹配才能使用
-- 局域网调用 yuanbao2api 用 `http://你的IP:60809`，已监听 `0.0.0.0`
-- 如需外网访问，建议加 Nginx 反代 + HTTPS
+编辑 `config.json` 或在管理后台修改（支持热更新）：
+
+| 配置项 | 默认值 | 说明 |
+|--------|--------|------|
+| `port` | `60809` | 监听端口 |
+| `apiKey` | `""` | API Key，留空不鉴权 |
+| `defaultUserId` | `""` | 回退 userid，动态获取失败时使用 |
+| `maxConcurrent` | `20` | 最大并发请求数 |
+| `requestTimeoutMs` | `60000` | 请求超时（毫秒） |
+| `retryCount` | `1` | 失败重试次数 |
+| `retryDelayMs` | `1000` | 重试间隔（毫秒） |
+| `corsOrigins` | `[]` | 允许的 CORS 来源，空数组=允许所有 |
+| `functionCall.enabled` | `true` | 是否启用 Function Call 适配 |
+| `logging.level` | `"info"` | 日志级别：debug / info / warn / error |
+
+## Docker 部署
+
+```bash
+docker build -t tencenthelp2api .
+docker run -d -p 60809:60809 --name tencenthelp2api tencenthelp2api
+```
+
+## 支持的模型
+
+| 模型名 | 说明 |
+|--------|------|
+| `yuanbao` | 腾讯元宝 |
+| `hunyuan` | 腾讯混元（同 yuanbao） |
+| `tencent-yuanbao` | 别名 |
+
+## API 接口
+
+### `POST /v1/chat/completions`
+
+OpenAI 兼容的聊天补全接口，支持 `stream: true/false`。
+
+### `POST /v1/responses`
+
+OpenAI Responses API（适配层）。
+
+### `GET /v1/models`
+
+返回可用模型列表。
+
+### `GET /health`
+
+健康检查，返回服务状态和统计信息。
+
+### `GET /api/config` / `POST /api/config`
+
+获取 / 更新配置（热更新）。
+
+### `GET /api/stats`
+
+获取运行统计数据。
+
+## 项目结构
+
+```
+├── proxy.js              # 核心代理服务
+├── config.json           # 配置文件
+├── index.html            # 前端聊天页面
+├── admin.html            # 管理后台
+├── Dockerfile            # Docker 构建
+├── ecosystem.config.js   # PM2 配置
+├── yuanbao-proxy.service # systemd 服务
+├── test.sh               # 测试脚本
+└── README.md             # 说明文档
+```
+
+## License
+
+MIT
